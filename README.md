@@ -2,16 +2,19 @@
 
 3D-Spielfiguren für das [daily-dashboard](https://github.com/JulienBeck/daily-dashboard): je
 Körperbau ein GLB mit Skelett, Idle-Animation und allen Gegenständen des Katalogs, dazu ein Icon
-je Gegenstand. Gebaut in Blender, ausgeliefert als eigenes nginx-Image.
+je Gegenstand und eine Papercut-Stadt als Hintergrund. Gebaut in Blender, ausgeliefert als eigenes
+nginx-Image.
 
 ## Was hier liegt
 
 | Pfad | Inhalt |
 |---|---|
 | `blender/build.py` | Blender-Skript: Grundkörper aus MPFB2 (MakeHuman), Kleidung als Schale über der Haut, Rüstung und Waffen als eigene Meshes am Skelett, Idle-Animation, Export, Icons |
-| `build.sh` | baut beide Körper und die Icons, komprimiert die GLBs mit gltfpack, schreibt nach `public/` |
+| `blender/backdrop.py` | Blender-Skript: Stadt in der goldenen Stunde als gestaffelte Papierebenen (Hügel, Burg, Stadt, Brücke, Wellen, Ufer, Wolken), jede einzeln mit Cycles gerendert, inklusive der Schatten der Ebenen davor |
+| `build.sh` | baut beide Körper, die Icons und den Hintergrund, komprimiert die GLBs mit gltfpack, schreibt nach `public/` |
 | `public/male.glb`, `public/female.glb` | die ausgelieferten Modelle (Meshopt-komprimiert, je gut 1 MB) |
 | `public/icons/<id>.png` | ein Icon je Gegenstand, 128 px, transparenter Hintergrund |
+| `public/backdrop/` | `layers.json` und eine WebP je Ebene, zusammen gut 250 KB |
 | `Dockerfile`, `nginx.conf` | nginx auf Port 8080, liefert `public/` unter `/avatar/` aus, `/healthz` für die Probe |
 
 Die gebauten Dateien sind eingecheckt: das Image braucht kein Blender, nur `public/`.
@@ -27,6 +30,14 @@ Die gebauten Dateien sind eingecheckt: das Image braucht kein Blender, nur `publ
 | Animation `idle` | spielt in Schleife, steht bei reduzierter Bewegung |
 | Animation `grip` | nur Fingerspuren; schließt die Hand, die eine Waffe hält |
 | Meshopt-Kompression | `scene.ts` setzt den `MeshoptDecoder` |
+| `backdrop/layers.json` mit `unit` und `layers[]` (`name`, `file`, `distance`, `rect`) | `backdrop.ts` stellt jede Ebene in `distance` Metern auf; `rect` sind Sichteinheiten, also Meter in `unit` Metern Abstand vom Auge |
+| Ebenennamen `banks`, `front-waves`, `back-waves`, `bridge`, `city`, `castle`, `hills`, `clouds` | `backdrop.ts` gibt jeder ihre eigene Bewegung; unbekannte Namen schwanken sacht |
+
+Nur den Hintergrund neu rendern (gut vier Minuten, braucht kein MPFB):
+
+```sh
+$BLENDER -b --python blender/backdrop.py -- out public/backdrop
+```
 
 Ein neuer Gegenstand im Katalog braucht hier eine Bauanleitung in `Wardrobe.BUILDERS` und einen
 neuen Lauf. Bis dahin zeigt das Dashboard für ihn weder Mesh noch Icon, alles andere geht weiter.

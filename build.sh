@@ -12,6 +12,7 @@ mkdir -p "$work/icons"
 run() { "$blender" -b --python-exit-code 1 --python "$root/blender/build.py" -- items "$work/items.json" "$@"; }
 run body female glb "$work/female.glb"
 run body male glb "$work/male.glb" icons "$work/icons"
+"$blender" -b --python-exit-code 1 --python "$root/blender/backdrop.py" -- out "$work/backdrop"
 cd "$root"
 rm -rf public
 mkdir -p public/icons
@@ -21,4 +22,5 @@ for body in female male; do
   npx --no-install gltfpack -i "$work/$body.glb" -o "public/$body.glb" -cc -kn -km -ke -vpf
 done
 cp "$work"/icons/*.png public/icons/
+cp -r "$work/backdrop" public/backdrop
 ls -lR public
