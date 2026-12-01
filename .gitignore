@@ -2,3 +2,6 @@ node_modules/
 *.blend
 *.blend1
 __pycache__/
+# Third-party artwork for the backdrop; this repo is public, so it stays local.
+# The dashboard falls back to the paper city when it is missing.
+public/backdrop/picture.webp
