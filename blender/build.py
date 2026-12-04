@@ -1,3 +1,4 @@
+import gzip
 import importlib
 import json
 import math
@@ -6,6 +7,22 @@ import sys
 import bmesh
 import bpy
 from mathutils import Matrix, Quaternion, Vector
+
+
+def enable_mpfb():
+    # A background Blender only loads extensions that are switched on in saved
+    # preferences; switch MPFB on for this run whatever the preferences say.
+    import addon_utils
+    for module in addon_utils.modules():
+        name = module.__name__
+        if name == "mpfb" or name.endswith(".mpfb"):
+            if name not in bpy.context.preferences.addons:
+                addon_utils.enable(name, default_set=True)
+            return
+    raise ValueError("MPFB is not installed in this Blender")
+
+
+enable_mpfb()
 
 
 def mpfb(package, key):
@@ -17,19 +34,51 @@ def mpfb(package, key):
 
 HumanService = mpfb("mpfb.services.humanservice", "HumanService")
 AssetService = mpfb("mpfb.services.assetservice", "AssetService")
+TargetService = mpfb("mpfb.services.targetservice", "TargetService")
+
+# Heroic proportions and a face with more character, shaped on top of the
+# macros. "{}" stands for the side: the target is set on the left and the right.
+MALE_STYLE = {
+    "torso-vshape-incr": 0.7, "measure-shoulder-dist-incr": 0.6, "torso-muscle-pectoral-incr": 0.6,
+    "torso-muscle-dorsi-incr": 0.5, "measure-waist-circ-decr": 0.25, "stomach-tone-incr": 0.5,
+    "neck-scale-horiz-incr": 0.5, "neck-scale-depth-incr": 0.4,
+    "{}-upperarm-muscle-incr": 0.7, "{}-upperarm-shoulder-muscle-incr": 0.8, "{}-lowerarm-muscle-incr": 0.7,
+    "{}-lowerarm-scale-horiz-incr": 0.35, "{}-hand-scale-incr": 0.8, "{}-hand-fingers-diameter-incr": 0.5,
+    "{}-upperleg-muscle-incr": 0.8, "{}-upperleg-scale-horiz-incr": 0.35, "{}-upperleg-scale-depth-incr": 0.3,
+    "{}-lowerleg-muscle-incr": 0.8, "{}-lowerleg-scale-horiz-incr": 0.25, "{}-foot-scale-incr": 0.4,
+    "lowerlegs-height-decr": 0.2,
+    "head-scale-vert-incr": 0.35, "head-scale-horiz-incr": 0.35, "head-scale-depth-incr": 0.3,
+    "head-square": 0.6, "chin-width-incr": 0.6, "chin-prominent-incr": 0.5, "chin-height-incr": 0.2,
+    "{}-cheek-bones-incr": 0.5, "eyebrows-trans-forward": 0.5, "eyebrows-trans-down": 0.3,
+    "nose-scale-vert-incr": 0.2, "nose-hump-incr": 0.3, "mouth-scale-horiz-incr": 0.15,
+    # nothing anatomical for the cloth that follows the skin to trace
+    "nipple-point-decr": 1.0, "nipple-size-decr": 1.0, "bulge-decr": 1.0,
+}
+FEMALE_STYLE = {
+    "torso-vshape-incr": 0.3, "measure-waist-circ-decr": 0.45, "measure-shoulder-dist-incr": 0.25,
+    "stomach-tone-incr": 0.5,
+    "{}-upperarm-muscle-incr": 0.35, "{}-upperarm-shoulder-muscle-incr": 0.4, "{}-lowerarm-muscle-incr": 0.3,
+    "{}-hand-scale-incr": 0.35, "{}-upperleg-muscle-incr": 0.35, "{}-lowerleg-muscle-incr": 0.3,
+    "head-scale-vert-incr": 0.25, "head-scale-horiz-incr": 0.25, "head-scale-depth-incr": 0.2,
+    "{}-eye-scale-incr": 1.0, "{}-cheek-bones-incr": 0.6, "chin-prominent-incr": 0.2,
+    "nose-scale-horiz-decr": 0.2, "nose-point-up": 0.3, "mouth-lowerlip-volume-incr": 0.3,
+    "nipple-point-decr": 1.0, "nipple-size-decr": 1.0,
+}
 
 FEMALE_LOOK = {
     "macro": {"gender": 0.0, "age": 0.42, "muscle": 0.62, "weight": 0.52, "proportions": 1.0, "height": 0.62,
               "cupsize": 0.5, "firmness": 0.65},
     "skin": "young_caucasian_female",
-    "assets": [("eyes", "low-poly", "Eyes"), ("eyebrows", "eyebrow010", "Eyebrows"),
-               ("eyelashes", "eyelashes02", "Eyelashes"), ("hair", "ponytail01", "Hair")],
+    "style": FEMALE_STYLE,
+    "assets": [("eyes", "low-poly", "Eyes"), ("eyebrows", "eyebrow003", "Eyebrows"),
+               ("eyelashes", "eyelashes02", "Eyelashes"), ("hair", "braid01", "Hair")],
 }
 MALE_LOOK = {
     "macro": {"gender": 1.0, "age": 0.48, "muscle": 1.0, "weight": 0.62, "proportions": 1.0, "height": 0.72,
               "cupsize": 0.5, "firmness": 0.5},
     "skin": "young_caucasian_male",
-    "assets": [("eyes", "low-poly", "Eyes"), ("eyebrows", "eyebrow001", "Eyebrows"),
+    "style": MALE_STYLE,
+    "assets": [("eyes", "low-poly", "Eyes"), ("eyebrows", "eyebrow012", "Eyebrows"),
                ("eyelashes", "eyelashes01", "Eyelashes"), ("hair", "short02", "Hair")],
 }
 LOOKS = {"female": FEMALE_LOOK, "male": MALE_LOOK}
@@ -44,7 +93,9 @@ def human(body):
     look = LOOKS[body]
     macro = dict(look["macro"], race={"african": 0.0, "asian": 0.0, "caucasian": 1.0})
     mesh = HumanService.create_human(macro_detail_dict=macro)
-    skin = AssetService.find_asset_absolute_path(look["skin"] + ".mhmat", asset_subdir="skins")
+    # before the rig and the assets, so the bones and the eyes, brows and hair fit the new shape
+    style(mesh, look["style"])
+    skin =AssetService.find_asset_absolute_path(look["skin"] + ".mhmat", asset_subdir="skins")
     HumanService.set_character_skin(skin, mesh, skin_type="GAMEENGINE")
     rig = HumanService.add_builtin_rig(mesh, "game_engine")
     parts = {"body": mesh}
@@ -55,6 +106,15 @@ def human(body):
     for obj in parts.values():
         settle(obj)
     return rig, parts
+
+
+def style(mesh, targets):
+    for name, weight in targets.items():
+        for target in ([name.format(side) for side in "lr"] if "{}" in name else [name]):
+            path = TargetService.target_full_path(target)
+            if not path or not path.endswith(f"{target}.target.gz"):
+                raise ValueError(f"no target called {target}")
+            TargetService.load_target(mesh, path, weight=weight)
 
 
 def activate(obj):
@@ -124,7 +184,9 @@ def stance(rig, phase):
         bend(rig, f"thumb_03_{side}", x=22)
 
 
-GRIP_TILT = 14
+# How far a held weapon leans from across the fist towards the fingers: its tip dips
+# forward and down instead of sticking straight out in front.
+GRIP_TILT = 40
 PALM_DEPTH = 0.012
 FINGER_DEPTH = 0.009
 CLENCH = {"01": 84, "02": 96, "03": 58}
@@ -245,6 +307,16 @@ def shell(body, name, bones, offset, cuts=(), keep=None, threshold=0.35, uv_scal
         obj.modifiers.move(len(obj.modifiers) - 1, 0)
         apply_modifiers(obj)
     return obj
+
+
+def cut(obj, point, normal):
+    """Cuts `obj` along a plane and keeps what lies behind the normal."""
+    mesh = bmesh.new()
+    mesh.from_mesh(obj.data)
+    geom = mesh.verts[:] + mesh.edges[:] + mesh.faces[:]
+    bmesh.ops.bisect_plane(mesh, geom=geom, plane_co=point, plane_no=normal, clear_outer=True)
+    mesh.to_mesh(obj.data)
+    mesh.free()
 
 
 def relax(obj, iterations, factor=0.6):
@@ -443,13 +515,121 @@ def textures():
     }
 
 
+def kuwahara(image, radius):
+    """Oil-paint filter: every pixel takes the mean of the calmest of the four squares
+    around it, so pores and stubble become soft strokes while edges stay put."""
+    import numpy as np
+    n = radius + 1
+    padded = np.pad(image, ((radius, radius), (radius, radius), (0, 0)), mode="edge")
+    luma = padded @ np.array([0.299, 0.587, 0.114], dtype=np.float32)
+
+    def means(a):
+        c = np.cumsum(np.cumsum(a, 0, dtype=np.float64), 1)
+        c = np.pad(c, ((1, 0), (1, 0)) + ((0, 0),) * (a.ndim - 2))
+        return (c[n:, n:] - c[:-n, n:] - c[n:, :-n] + c[:-n, :-n]) / (n * n)
+
+    colour, spread = means(padded), means(luma ** 2) - means(luma) ** 2
+    h, w = image.shape[:2]
+    corners = [(0, 0), (0, radius), (radius, 0), (radius, radius)]
+    colours = np.stack([colour[y:y + h, x:x + w] for y, x in corners])
+    pick = np.argmin(np.stack([spread[y:y + h, x:x + w] for y, x in corners]), axis=0)
+    return np.take_along_axis(colours, pick[None, ..., None], axis=0)[0].astype(np.float32)
+
+
+def bake_occlusion(obj, size, distance=0.12, samples=48):
+    import numpy as np
+    scene = bpy.context.scene
+    scene.render.engine = "CYCLES"
+    scene.cycles.device = "CPU"
+    scene.cycles.samples = samples
+    scene.world = scene.world or bpy.data.worlds.new("bake")
+    scene.world.light_settings.distance = distance
+    scene.render.bake.margin = 16
+    scene.render.bake.use_clear = False
+    image = bpy.data.images.new("occlusion", size, size, alpha=False, float_buffer=True)
+    # untouched texels count as open, so the seams never pick up a dark border
+    image.pixels.foreach_set(np.ones(size * size * 4, dtype=np.float32))
+    tree = obj.data.materials[0].node_tree
+    node = tree.nodes.new("ShaderNodeTexImage")
+    node.image = image
+    tree.nodes.active = node
+    activate(obj)
+    bpy.ops.object.bake(type="AO")
+    occlusion = np.empty(size * size * 4, dtype=np.float32)
+    image.pixels.foreach_get(occlusion)
+    tree.nodes.remove(node)
+    bpy.data.images.remove(image)
+    return occlusion.reshape(size, size, 4)[..., 0]
+
+
+def iron(obj, centre, radius, iterations):
+    """Smooths the skin within `radius` of `centre`; the rim of the patch stays put."""
+    mesh = bmesh.new()
+    mesh.from_mesh(obj.data)
+    patch = [v for v in mesh.verts if (v.co - centre).length < radius]
+    for _ in range(iterations):
+        bmesh.ops.smooth_vert(mesh, verts=patch, factor=0.5, use_axis_x=True, use_axis_y=True, use_axis_z=True)
+    mesh.to_mesh(obj.data)
+    mesh.free()
+
+
+def plain(body):
+    """Irons out what cloth that follows the skin would otherwise trace: the crotch and
+    the nipples. The figure always wears its undershirt and shorts over them."""
+    weights = bone_weights(body)
+    points = [v.co.copy() for v in body.data.vertices]
+    dominant = [max(w, key=w.get) if w else "" for w in weights]
+    crotch = min((p for p, d in zip(points, dominant) if abs(p.x) < 0.012 and d in ("pelvis", "thigh_l", "thigh_r")),
+                 key=lambda p: p.z)
+    iron(body, crotch + Vector((0, -0.02, 0.04)), 0.08, 20)
+    # the nipples are the vertices MakeHuman's own nipple target moves; only that small
+    # patch is ironed, a wider one would pull the breast itself into a point
+    with gzip.open(TargetService.target_full_path("nipple-size-incr"), "rt") as target:
+        nipple = [int(line.split()[0]) for line in target if line.strip() and not line.startswith("#")]
+    for sign in (1, -1):
+        side = [points[i] for i in nipple if points[i].x * sign > 0]
+        centre = sum(side, Vector()) / len(side)
+        iron(body, centre, max((p - centre).length for p in side) + 0.006, 40)
+
+
+def painted_skin(body, parts, size=1024):
+    """Repaints the photographed skin: soft strokes instead of pores, a little richer
+    colour, and the creases (eye sockets, under the jaw, between the fingers) shaded
+    warm as a painter would, from occlusion baked on the figure itself."""
+    import numpy as np
+    photo = body.data.materials[0].node_tree.nodes["DiffuseTexture"].image
+    photo.scale(size, size)
+    pixels = np.empty(size * size * 4, dtype=np.float32)
+    photo.pixels.foreach_get(pixels)
+    pixels = pixels.reshape(size, size, 4)
+    colour = kuwahara(pixels[..., :3], SKIN_STROKE)
+    # shade with the reds held back, so shadows on skin turn warm rather than grey;
+    # eyes and lashes would ring the eyes in black, only the hair may shade the scalp
+    for name in ("eyes", "eyebrows", "eyelashes"):
+        parts[name].hide_render = True
+    gap = 1.0 - bake_occlusion(body, size)[..., None]
+    for name in ("eyes", "eyebrows", "eyelashes"):
+        parts[name].hide_render = False
+    colour *= 1.0 - gap * np.array(SKIN_SHADE, dtype=np.float32)
+    luma = colour @ np.array([0.299, 0.587, 0.114], dtype=np.float32)
+    colour = luma[..., None] + (colour - luma[..., None]) * SKIN_RICHNESS
+    pixels[..., :3] = np.clip(colour, 0.0, 1.0)
+    photo.pixels.foreach_set(pixels.ravel())
+    photo.pack()
+
+
 class Body:
-    def __init__(self, rig, mesh):
+    def __init__(self, rig, mesh, hair=None):
         self.rig = rig
         self.mesh = mesh
         self.weights = bone_weights(mesh)
         self.points = [v.co.copy() for v in mesh.data.vertices]
         self.dominant = [max(w, key=w.get) if w else "" for w in self.weights]
+        self.hair = [hair.matrix_world @ v.co for v in hair.data.vertices] if hair else []
+        import numpy as np
+        self.array = np.array([tuple(p) for p in self.points], dtype=np.float64)
+        self.edges = np.array([e.vertices[:] for e in mesh.data.edges], dtype=np.int64)
+        self.masks = {}
 
     def head(self, bone):
         return bone_head(self.rig, bone)
@@ -468,13 +648,27 @@ class Body:
         return max(p.dot(d) for p, b in zip(self.points, self.dominant) if b in bones)
 
     def support(self, centre, normal, basis, bones, band, angles):
-        u, v = basis
-        slice_ = [p - centre for p, b in zip(self.points, self.dominant)
-                  if b in bones and abs((p - centre).dot(normal)) < band]
-        if not slice_:
+        """How far the body reaches in each direction within the plane through `centre`:
+        from the vertices close to the plane and from every edge that crosses it, so the
+        outline holds even between the rings of a coarse limb."""
+        import numpy as np
+        key = frozenset(bones)
+        if key not in self.masks:
+            self.masks[key] = np.array([d in bones for d in self.dominant])
+        mask = self.masks[key]
+        offsets = self.array - np.array(tuple(centre))
+        side = offsets @ np.array(tuple(normal))
+        a, b = self.edges[:, 0], self.edges[:, 1]
+        crossing = (mask[a] | mask[b]) & ((side[a] > 0) != (side[b] > 0))
+        a, b = a[crossing], b[crossing]
+        t = (side[a] / (side[a] - side[b]))[:, None]
+        slice_ = np.concatenate([offsets[mask & (np.abs(side) < band)], offsets[a] + (offsets[b] - offsets[a]) * t])
+        if len(slice_) == 0:
             return None
-        flat = [(p.dot(u), p.dot(v)) for p in slice_]
-        return [max(x * math.cos(a) + y * math.sin(a) for x, y in flat) for a in angles]
+        u, v = basis
+        flat = np.stack([slice_ @ np.array(tuple(u)), slice_ @ np.array(tuple(v))])
+        directions = np.array([(math.cos(angle), math.sin(angle)) for angle in angles])
+        return (directions @ flat).max(axis=1).tolist()
 
 
 def basis(normal, reference):
@@ -484,7 +678,7 @@ def basis(normal, reference):
     return u, n.cross(u)
 
 
-def tube(body, name, stations, bones, offset, segments=40, arc=None, band=0.015, cap=None, tile=0.06):
+def tube(body, name, stations, bones, offset, segments=40, arc=None, band=0.015, cap=None, tile=0.06, base=None):
     start, stop = arc if arc else (0.0, 2 * math.pi)
     closed = arc is None
     count = segments if closed else segments + 1
@@ -513,9 +707,10 @@ def tube(body, name, stations, bones, offset, segments=40, arc=None, band=0.015,
             face = mesh.faces.new((verts[r][i], verts[r][j], verts[r + 1][j], verts[r + 1][i]))
             for loop, (ii, rr) in zip(face.loops, ((i, r), (i + 1, r), (i + 1, r + 1), (i, r + 1))):
                 loop[uv].uv = (ii / count * 2 * math.pi * radius / tile, lengths[rr] / tile)
-    if cap is not None:
-        pole = mesh.verts.new(cap)
-        ring = verts[-1]
+    for point, ring in ((cap, verts[-1]), (base, verts[0])):
+        if point is None:
+            continue
+        pole = mesh.verts.new(point)
         for i in range(count if closed else count - 1):
             mesh.faces.new((ring[i], ring[(i + 1) % count], pole))
     bmesh.ops.recalc_face_normals(mesh, faces=mesh.faces[:])
@@ -539,6 +734,11 @@ def vertical_stations(x, y, zs, extras=None, scales=None):
     return [(Vector((x, y, z)), Vector((0, 0, -1)), Vector((1, 0, 0)), e, s) for z, e, s in zip(zs, extras, scales)]
 
 
+# Painted skin: brush size in texels of the 1024 map, how much each channel darkens
+# in the creases, and the colour boost.
+SKIN_STROKE = 4
+SKIN_SHADE = (0.4, 0.62, 0.68)
+SKIN_RICHNESS = 1.1
 TORSO = {"pelvis", "spine_01", "spine_02", "spine_03", "clavicle_l", "clavicle_r", "neck_01"}
 ARM = lambda side: {f"upperarm_{side}", f"lowerarm_{side}"}
 HAND = lambda side: {f"hand_{side}"} | {f"{f}_{j}_{side}" for f in FINGERS + ("thumb",) for j in ("01", "02", "03")}
@@ -549,6 +749,11 @@ UNDERSHIRT = "#e4dccb"
 SHORTS = "#3f4c63"
 UNDERWEAR_LEG = {"male": 0.4, "female": 0.12}
 SHIELD_CLEARANCE = 0.012
+# How far the boot soles reach below the bare feet.
+BOOT_FLOOR = -0.012
+# Weapons and shields a size up from life, as heroes carry them: (thickness, length).
+WEAPON_SIZE = (1.15, 1.3)
+SHIELD_SIZE = 1.2
 ARMHOLE_INSET = 0.05
 ARMHOLE_SLANT = 0.45
 
@@ -727,31 +932,62 @@ class Wardrobe:
         index = min(range(len(self.body.points)), key=lambda i: (self.body.points[i] - point).length_squared)
         return self.body.dominant[index]
 
+    def foot_span(self, side):
+        ys = [p.y for p, d in zip(self.body.points, self.body.dominant) if d in FOOT(side)]
+        return max(ys), min(ys)
+
+    def foot(self, name, side, offset, flat=BOOT_FLOOR):
+        """A closed boot foot from heel to toe, slice by slice across the foot: each slice is
+        the outline round the foot, so the toes vanish into one rounded cap."""
+        b = self.body
+        points = [p for p, d in zip(b.points, b.dominant) if d in FOOT(side)]
+        heel, toe = self.foot_span(side)
+        stations = []
+        for i in range(10):
+            y = heel + (toe - heel) * (0.03 + 0.94 * i / 9)
+            near = [p for p in points if abs(p.y - y) < 0.012]
+            if near:
+                centre = sum(near, Vector()) / len(near)
+                stations.append((Vector((centre.x, y, centre.z)), Vector((0, -1, 0)), Vector((1, 0, 0)), 0.0, 1.0))
+        first, last = stations[0][0], stations[-1][0]
+        shoe = tube(b, name, stations, FOOT(side), offset, segments=28, band=0.012,
+                    base=first + Vector((0, offset + 0.012, 0)), cap=last - Vector((0, offset + 0.016, 0)))
+        # standing flat on its sole
+        for vertex in shoe.data.vertices:
+            vertex.co.z = max(vertex.co.z, flat)
+        blend(shoe, self.rig, [f"foot_{side}", f"ball_{side}"])
+        return shoe
+
     def boots(self, item, role, normal, roughness, metallic, top_t, offset):
         b = self.body
         parts = []
         for side, _ in SIDES:
             calf = f"calf_{side}"
-            shoe = self.skin_shell(f"{item}.foot{side}", FOOT(side) | {calf}, offset,
-                                   cuts=[(b.at(calf, top_t), -b.axis(calf))], uv_scale=24, detail=0.25)
-            solidify(shoe, 0.004)
-            paint(shoe, self.mat(item, role, roughness, metallic, normal))
-            parts.append(shoe)
+            # on down past the ankle into the foot, so no gap opens at the heel
+            ts = [top_t + (1.1 - top_t) * i / 7 for i in range(8)]
+            shaft = tube(b, f"{item}.shaft{side}", bone_stations(b, calf, ts, Vector((1, 0, 0))), LEG(side), offset, segments=28)
+            solidify(shaft, 0.006)
+            blend(shaft, self.rig, [calf])
+            shoe = self.foot(f"{item}.foot{side}", side, offset)
+            for piece in (shaft, shoe):
+                paint(piece, self.mat(item, role, roughness, metallic, normal))
+                parts.append(piece)
         return parts
 
     def leather_boots(self, item):
         b = self.body
-        parts = self.boots(item, "primary", "leather", 0.6, 0.0, 0.42, 0.012)
+        parts = self.boots(item, "primary", "leather", 0.6, 0.0, 0.42, 0.014)
         for side, _ in SIDES:
             calf = f"calf_{side}"
-            cuff = tube(b, f"{item}.cuff{side}", bone_stations(b, calf, [0.36, 0.42, 0.47], Vector((1, 0, 0)), [0.026, 0.026, 0.03]),
-                        LEG(side), 0.012, segments=28)
-            solidify(cuff, 0.005)
+            cuff = tube(b, f"{item}.cuff{side}", bone_stations(b, calf, [0.34, 0.41, 0.47], Vector((1, 0, 0)), [0.03, 0.032, 0.04]),
+                        LEG(side), 0.014, segments=28)
+            solidify(cuff, 0.008)
+            bevel(cuff, 0.002)
             paint(cuff, self.mat(item, "secondary", 0.6, 0.0, "leather"))
             blend(cuff, self.rig, [calf])
-            sole = self.skin_shell(f"{item}.sole{side}", FOOT(side) | {calf}, 0.016,
-                                   cuts=[(Vector((0, 0, 0.025)), Vector((0, 0, 1)))], uv_scale=24, detail=0.25)
-            solidify(sole, 0.008)
+            sole = self.foot(f"{item}.sole{side}", side, 0.022, BOOT_FLOOR - 0.008)
+            cut(sole, Vector((0, 0, BOOT_FLOOR + 0.018)), Vector((0, 0, 1)))
+            solidify(sole, 0.01)
             paint(sole, self.mat(item, "#2a1c10", 0.8))
             parts += [cuff, sole]
         return self.finish(item, parts)
@@ -759,20 +995,33 @@ class Wardrobe:
     def iron_sabatons(self, item):
         b = self.body
         parts = self.boots(item, "secondary", "leather", 0.6, 0.0, 0.5, 0.012)
+        steel = self.mat(item, "primary", 0.3, 1.0, "metal")
         for side, _ in SIDES:
-            foot, calf = f"foot_{side}", f"calf_{side}"
-            lames = tube(b, f"{item}.lames{side}", bone_stations(b, foot, [0.1, 0.35, 0.6, 0.85, 1.05], Vector((0, 0, 1)),
-                                                                  [0.012, 0.016, 0.012, 0.016, 0.012]),
-                         FOOT(side), 0.014, segments=18, arc=(-1.6, 1.6))
-            solidify(lames, 0.004)
-            paint(lames, self.mat(item, "primary", 0.3, 1.0, "metal"))
-            blend(lames, self.rig, [foot, f"ball_{side}"])
+            calf = f"calf_{side}"
+            heel, toe = self.foot_span(side)
+            length = heel - toe
+            # a steel shell over instep and toes, and three plates overlapping across it
+            shell = self.foot(f"{item}.shell{side}", side, 0.02)
+            cut(shell, Vector((0, 0, 0.025)), Vector((0, 0, -1)))
+            solidify(shell, 0.006)
+            pieces = [shell]
+            for i in range(3):
+                front = toe + length * (0.14 + 0.16 * i)
+                plate = self.foot(f"{item}.plate{side}{i}", side, 0.028)
+                cut(plate, Vector((0, front, 0)), Vector((0, -1, 0)))
+                cut(plate, Vector((0, front + length * 0.13, 0)), Vector((0, 1, 0)))
+                cut(plate, Vector((0, 0, 0.03)), Vector((0, 0, -1)))
+                solidify(plate, 0.006)
+                pieces.append(plate)
             ankle = tube(b, f"{item}.ankle{side}", bone_stations(b, calf, [0.72, 0.86, 0.98], Vector((1, 0, 0)), [0.014, 0.012, 0.02]),
-                         LEG(side) | FOOT(side), 0.016, segments=28)
-            solidify(ankle, 0.005)
-            paint(ankle, self.mat(item, "primary", 0.3, 1.0, "metal"))
+                         LEG(side) | FOOT(side), 0.022, segments=28)
+            solidify(ankle, 0.007)
+            bevel(ankle, 0.002)
             blend(ankle, self.rig, [calf])
-            parts += [lames, ankle]
+            pieces.append(ankle)
+            for piece in pieces:
+                paint(piece, steel)
+            parts += pieces
         return self.finish(item, parts)
 
     def gloves(self, item, role, normal, roughness, metallic, cuff_role, cuff_flare, cuff_metallic):
@@ -811,22 +1060,39 @@ class Wardrobe:
             parts.append(plate)
         return self.finish(item, parts)
 
+    def flare(self, side, stretch, pieces):
+        """Grows shoulder pieces about the shoulder, more upwards and outwards than down:
+        oversized like a hero's, while the arm still moves them as before."""
+        joint = self.body.head(f"upperarm_{side}")
+        pivot = Vector((joint.x * 0.85, joint.y, joint.z))
+        for obj, bones in pieces:
+            activate(obj)
+            bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+            for vertex in obj.data.vertices:
+                d = vertex.co - pivot
+                vertex.co = pivot + Vector((d.x * stretch[0], d.y * stretch[1], d.z * stretch[2]))
+            blend(obj, self.rig, bones)
+        return [obj for obj, _ in pieces]
+
     def leather_pads(self, item):
         b = self.body
         parts = []
         for side, sign in SIDES:
             upper = f"upperarm_{side}"
             out = Vector((sign, 0, 0.4))
+            lames = []
             for i, (t0, t1) in enumerate(((0.0, 0.2), (0.12, 0.32), (0.24, 0.44))):
                 lame = tube(b, f"{item}.lame{side}{i}", bone_stations(b, upper, [t0, (t0 + t1) / 2, t1], out,
                                                                        [0.03 - i * 0.004, 0.028 - i * 0.004, 0.024 - i * 0.004]),
-                            ARM(side), 0.018 + 0.004 * (2 - i), segments=20, arc=(-1.5, 1.5), band=0.02)
-                solidify(lame, 0.006)
+                            ARM(side), 0.02 + 0.005 * (2 - i), segments=20, arc=(-1.5, 1.5), band=0.02)
+                solidify(lame, 0.01)
+                bevel(lame, 0.003)
                 paint(lame, self.mat(item, "primary", 0.6, 0.0, "leather"))
-                blend(lame, self.rig, [upper, f"clavicle_{side}"] if i == 0 else [upper])
-                parts.append(lame)
-            strap = tube(b, f"{item}.strap{side}", bone_stations(b, upper, [0.4, 0.46], out), ARM(side), 0.022, segments=24)
-            solidify(strap, 0.004)
+                lames.append((lame, [upper, f"clavicle_{side}"] if i == 0 else [upper]))
+            parts += self.flare(side, (1.12, 1.15, 1.2), lames)
+            # the strap round the arm stays put, only the plates grow
+            strap = tube(b, f"{item}.strap{side}", bone_stations(b, upper, [0.4, 0.47], out), ARM(side), 0.022, segments=24)
+            solidify(strap, 0.006)
             paint(strap, self.mat(item, "secondary", 0.6, 0.0, "leather"))
             blend(strap, self.rig, [upper])
             parts.append(strap)
@@ -837,7 +1103,9 @@ class Wardrobe:
         parts = []
         for side, sign in SIDES:
             upper = f"upperarm_{side}"
+            shoulder = [upper, f"clavicle_{side}"]
             joint = b.head(upper)
+            tilt = (0, sign * math.radians(-28), 0)
             dome = primitive("uv_sphere", segments=32, ring_count=16, radius=1)
             mesh = bmesh.new()
             mesh.from_mesh(dome.data)
@@ -845,27 +1113,39 @@ class Wardrobe:
             mesh.to_mesh(dome.data)
             mesh.free()
             dome.scale = (0.11, 0.115, 0.085)
-            dome.rotation_euler = (0, sign * math.radians(-28), 0)
+            dome.rotation_euler = tilt
             dome.location = joint + Vector((sign * 0.02, 0, 0.035))
-            solidify(dome, 0.006)
+            solidify(dome, 0.008)
             paint(dome, self.mat(item, "primary", 0.25, 1.0, "metal"))
-            blend(dome, self.rig, [upper, f"clavicle_{side}"])
+            # a raised ridge from front to back over the crown of the plate
+            # a ring standing in the plane through front, top and back; the turn about y
+            # maps its local x onto -z, so the half kept is the upper one
+            ridge = primitive("torus", major_segments=40, minor_segments=8, major_radius=1, minor_radius=0.05)
+            mesh = bmesh.new()
+            mesh.from_mesh(ridge.data)
+            bmesh.ops.delete(mesh, geom=[v for v in mesh.verts if v.co.x > 0.15], context="VERTS")
+            mesh.to_mesh(ridge.data)
+            mesh.free()
+            ridge.scale = (0.095, 0.125, 0.16)
+            ridge.rotation_euler = (0, math.pi / 2 + tilt[1], 0)
+            ridge.location = dome.location
+            paint(ridge, self.mat(item, "primary", 0.22, 1.0, "metal"))
             out = Vector((sign, 0, 0.2))
-            parts.append(dome)
+            pieces = [(dome, shoulder), (ridge, shoulder)]
             for i, t in enumerate((0.16, 0.3, 0.44)):
                 lame = tube(b, f"{item}.lame{side}{i}", bone_stations(b, upper, [t, t + 0.12], out, [0.034 - i * 0.004, 0.03 - i * 0.004]),
-                            ARM(side), 0.016, segments=22, arc=(-1.7, 1.7))
-                solidify(lame, 0.005)
+                            ARM(side), 0.018, segments=22, arc=(-1.7, 1.7))
+                solidify(lame, 0.008)
+                bevel(lame, 0.0025)
                 paint(lame, self.mat(item, "primary", 0.25, 1.0, "metal"))
-                blend(lame, self.rig, [upper])
-                parts.append(lame)
+                pieces.append((lame, [upper]))
             trim = primitive("torus", major_segments=32, minor_segments=8, major_radius=1, minor_radius=0.06)
             trim.scale = (0.112, 0.117, 0.09)
-            trim.rotation_euler = (0, sign * math.radians(-28), 0)
+            trim.rotation_euler = tilt
             trim.location = joint + Vector((sign * 0.02, 0, 0.023))
             paint(trim, self.mat(item, "secondary", 0.6, 0.0, "leather"))
-            blend(trim, self.rig, [upper, f"clavicle_{side}"])
-            parts.append(trim)
+            pieces.append((trim, shoulder))
+            parts += self.flare(side, (1.12, 1.1, 1.18), pieces)
         return self.finish(item, parts)
 
     def wool_hood(self, item):
@@ -875,11 +1155,17 @@ class Wardrobe:
         front = b.extent({"head"}, (0, -1, 0))
         face_z = head.z + (crown - head.z) * 0.35
         opening = (Vector((0, -front + 0.065, face_z)), Vector((0, -1, -0.35)).normalized())
-        hood = self.skin_shell(f"{item}.hood", {"head", "neck_01"}, 0.03,
-                               cuts=[(b.at("neck_01", 0.1), Vector((0, 0, -1))), opening], uv_scale=24)
-        relax(hood, 12)
-        solidify(hood, 0.006)
+        # slice by slice round head and neck: cloth that passes smoothly over the ears
+        bottom = b.at("neck_01", 0.1).z
+        zs = [bottom + (crown - bottom) * i / 13 for i in range(14)]
+        centre = Vector((0, head.y + 0.01, 0))
+        hood = tube(b, f"{item}.hood", vertical_stations(centre.x, centre.y, zs), {"head", "neck_01"}, 0.03,
+                    segments=48, band=0.012, cap=Vector((0, centre.y + 0.01, crown + 0.03)))
+        cut(hood, *opening)
+        self.clear_head(hood)
+        solidify(hood, 0.008)
         paint(hood, self.mat(item, "primary", 0.95, 0.0, "cloth"))
+        blend(hood, self.rig, ["head", "neck_01"])
         cowl = tube(b, f"{item}.cowl", bone_stations(b, "neck_01", [0.05, -0.2, -0.45, -0.7], Vector((1, 0, 0)),
                                                      [0.018, 0.02, 0.024, 0.028], [1.0, 0.96, 0.9, 0.85]),
                     {"neck_01", "spine_03", "clavicle_l", "clavicle_r"}, 0.02, segments=48, band=0.02)
@@ -893,6 +1179,41 @@ class Wardrobe:
         blend(trim, self.rig, ["spine_03"])
         return self.finish(item, [hood, cowl, trim])
 
+    def clear_head(self, obj, clearance=0.024):
+        """Smoothing sinks the hood's crown into the skull and the hair pokes through: every
+        vertex over the skull goes back out until it clears head and hair, per direction."""
+        b = self.body
+        head = b.head("head")
+        centre = head + Vector((0, 0.01, 0.055))
+        rows, cols = 18, 36
+
+        def cell(d):
+            col = int((math.atan2(d.x, d.y) / math.pi + 1) / 2 * cols) % cols
+            row = min(rows - 1, int((math.asin(max(-1.0, min(1.0, d.z))) / math.pi + 0.5) * rows))
+            return row, col
+
+        reach = [[0.0] * cols for _ in range(rows)]
+        for p in b.points + b.hair:
+            d = p - centre
+            r = d.length
+            if p.z < head.z - 0.07 or not 0 < r < 0.2:
+                continue
+            row, col = cell(d / r)
+            reach[row][col] = max(reach[row][col], r)
+        # close the gaps between sampled directions
+        wide = [[max(reach[e][(c + dc) % cols] for e in range(max(0, row - 1), min(rows, row + 2)) for dc in (-1, 0, 1))
+                 for c in range(cols)] for row in range(rows)]
+        for vertex in obj.data.vertices:
+            d = vertex.co - centre
+            r = d.length
+            row, col = cell(d / r)
+            clear = wide[row][col] + clearance
+            if not wide[row][col] or r >= clear:
+                continue
+            # only the cap over the skull moves; under the chin and at the collar the cowl keeps its fit
+            weight = min(1.0, max(0.0, (d.z / r + 0.3) / 0.2)) * min(1.0, max(0.0, (vertex.co.z - (head.z - 0.1)) / 0.08))
+            vertex.co = centre + d * ((r + (clear - r) * weight) / r)
+
     def iron_helm(self, item):
         b = self.body
         head = b.head("head")
@@ -902,24 +1223,32 @@ class Wardrobe:
         centre = Vector((0, head.y + 0.01, 0))
         dome = tube(b, f"{item}.dome", vertical_stations(centre.x, centre.y, zs, [0.0, 0.0, 0.0, 0.002, 0.005, 0.008, 0.01, 0.012]),
                     {"head"}, 0.03, segments=40, band=0.012, cap=Vector((0, centre.y + 0.005, crown + 0.075)))
+        # the hair stays on under the helm, so the helm goes over it
+        self.clear_head(dome)
         solidify(dome, 0.006)
         paint(dome, self.mat(item, "primary", 0.28, 1.0, "metal"))
         band = tube(b, f"{item}.band", vertical_stations(centre.x, centre.y, [brow + 0.03, brow - 0.006]), {"head"}, 0.036,
                     segments=40, band=0.012)
+        self.clear_head(band, 0.03)
+        ring = [v.co.copy() for v in band.data.vertices]
         solidify(band, 0.006)
         paint(band, self.mat(item, "secondary", 0.35, 1.0, "metal"))
-        front = b.extent({"head"}, (0, -1, 0))
+
+        def outside(angle, z, gap):
+            """The point on the outer face of the band in the direction `angle` (0 is the front)."""
+            d = Vector((math.sin(angle), -math.cos(angle), 0))
+            reach = max((p - centre).to_2d().dot(d.to_2d()) for p in ring)
+            return Vector((centre.x, centre.y, z)) + d * (reach + 0.003 + gap)
+
         nasal = primitive("cube", size=1)
         nasal.scale = (0.022, 0.008, 0.085)
-        nasal.location = (0, -front - 0.016, brow - 0.035)
+        nasal.location = outside(0.0, brow - 0.035, 0.004)
         bevel(nasal, 0.003)
         paint(nasal, self.mat(item, "primary", 0.28, 1.0, "metal"))
         parts = [dome, band, nasal]
         for obj in parts:
             bind(obj, self.rig, "head")
-        radius = b.extent({"head"}, (1, 0, 0)) + 0.04
-        parts += self.rivets(item, [Vector((math.sin(a) * radius, centre.y - math.cos(a) * (front + 0.04 + centre.y) * 0.98, brow + 0.012))
-                                    for a in [i * math.pi / 5 - math.pi * 0.8 for i in range(9)]], 0.005, "head")
+        parts += self.rivets(item, [outside(i * math.pi / 5 - math.pi * 0.8, brow + 0.012, 0.0) for i in range(9)], 0.005, "head")
         return self.finish(item, parts)
 
     def fist(self, side, radius):
@@ -1049,7 +1378,7 @@ class Wardrobe:
         socket = self.fist("l", 0.016)
         reach = max((socket.col[2].xyz * end).dot(out) for end in (-0.058, 0.058))
         frame.translation = socket.translation + out * (reach + 0.016 + SHIELD_CLEARANCE + 0.011)
-        place(shield, frame)
+        place(shield, frame @ Matrix.Diagonal((SHIELD_SIZE, SHIELD_SIZE, 1.0, 1.0)))
         bar = primitive("cylinder", vertices=16, radius=0.016, depth=0.13)
         paint(bar, self.mat(item, "#3a2614", 0.7, 0.0, "leather"))
         place(bar, socket)
@@ -1071,7 +1400,9 @@ class Wardrobe:
 
     def weapon(self, item, parts, side, grip, radius):
         obj = join(parts, f"item_{item}")
-        place(obj, self.fist(side, radius) @ Matrix.Translation((0, 0, -grip)))
+        wide, long = WEAPON_SIZE
+        size = Matrix.Diagonal((wide, wide, long, 1.0))
+        place(obj, self.fist(side, radius * wide) @ Matrix.Translation((0, 0, -grip * long)) @ size)
         bind(obj, self.rig, f"hand_{side}")
         return self.finish(item, [obj])
 
@@ -1221,7 +1552,9 @@ if __name__ == "__main__":
     options = arguments()
     bpy.ops.wm.read_factory_settings(use_empty=True)
     rig, parts = human(options["body"])
-    body = Body(rig, parts["body"])
+    plain(parts["body"])
+    painted_skin(parts["body"], parts)
+    body = Body(rig, parts["body"], parts.get("hair"))
     items = json.load(open(options["items"]))
     wardrobe = Wardrobe(body, items, textures())
     wardrobe.underwear(options["body"])
